@@ -3,55 +3,82 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b1020">
 <title>Mi Vigilancia</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icono.png">
 <link rel="stylesheet" href="estilo.css">
 </head>
 <body>
-<header><b>Mi Vigilancia</b><span id="estado">Listo</span></header>
+<header>
+  <b>🛡️ Mi Vigilancia</b>
+  <span id="estado">Listo</span>
+  <button id="salir" hidden>Salir</button>
+</header>
 
 <main id="inicio">
-  <button class="grande" id="irCamara">📷 Usar este equipo como CÁMARA</button>
-  <button class="grande" id="irVisor">👁️ VER mi cámara</button>
+  <button class="grande" id="irCamara">📷<b>Cámara</b><small>Este equipo vigila</small></button>
+  <button class="grande" id="irVisor">👁️<b>Ver</b><small>Mirar mi cámara desde aquí</small></button>
 </main>
 
-<main id="camara" hidden>
-  <div class="pantalla"><video id="videoCam" autoplay muted playsinline></video><canvas id="cajas"></canvas></div>
-  <div class="tarjeta">
-    <div>Código de la cámara: <code id="codigo"></code></div>
-    <button id="copiar">Copiar enlace para ver</button>
+<main id="panel" hidden>
+  <div class="monitor" id="monitor">
+    <div class="barra"><span id="nombreVivo">Mi cámara</span><span><i id="bateria"></i> <i id="rec" class="chapa" hidden>● REC</i> <i class="chapa">EN VIVO</i></span></div>
+    <div class="pantalla" id="pantalla"><video id="video" autoplay muted playsinline></video><canvas id="capa"></canvas></div>
   </div>
-  <div class="controles">
-    <label><input type="checkbox" id="detectar" checked> Detectar personas</label>
-    <label><input type="checkbox" id="alarmaOn" checked> Alarma automática</label>
-    <label>Sensibilidad <select id="sensibilidad"><option value="0.55">Baja</option><option value="0.4" selected>Media</option><option value="0.3">Alta</option></select></label>
-    <button id="girar">Cambiar cámara</button>
-    <button id="linterna">Linterna</button>
-    <button id="oscurecer">Oscurecer pantalla</button>
-  </div>
-</main>
 
-<main id="visor" hidden>
-  <form id="conectar" class="tarjeta">
+  <nav class="herramientas">
+    <button data-solo="visor" id="sonido">🔊<small>Sonido</small></button>
+    <button data-solo="visor" id="hablar">🎙️<small>Mantén y habla</small></button>
+    <button id="foto">📸<small>Foto</small></button>
+    <button id="armar">🔔<small>Alarma</small></button>
+    <button id="linterna">💡<small>Linterna</small></button>
+    <button id="girar">🔄<small>Girar</small></button>
+    <button id="nocturno">🌙<small>Aclarar</small></button>
+    <button id="completa">⛶<small>Completa</small></button>
+    <button data-solo="visor" id="probar">🚨<small>Sirena</small></button>
+    <button data-solo="camara" id="oscurecer">⬛<small>Oscurecer</small></button>
+  </nav>
+
+  <form id="conectar" class="tarjeta" data-solo="visor">
     <input id="entrada" placeholder="Código de la cámara" autocomplete="off" required>
     <button>Conectar</button>
   </form>
-  <div class="pantalla"><video id="videoVis" autoplay muted playsinline></video></div>
-  <div class="controles">
-    <button id="sonido">🔊 Activar sonido</button>
-    <button data-cmd="alarma">Alarma sí/no</button>
-    <button data-cmd="linterna">Linterna</button>
-    <button data-cmd="sonar">Probar alarma en la cámara</button>
-    <label><input type="checkbox" id="descargar"> Guardar también en Descargas</label>
-  </div>
+
+  <details class="tarjeta" id="ajustes">
+    <summary>⚙️ Ajustes</summary>
+    <label>Calidad de imagen
+      <select data-aj="calidad"><option value="baja">Baja (ahorra datos)</option><option value="media">Media</option><option value="alta">Alta (HD)</option></select></label>
+    <label>Sensibilidad: <output id="nivel"></output>
+      <input type="range" min="1" max="10" data-aj="sensibilidad"></label>
+    <label class="fila"><input type="checkbox" data-aj="detectar"> Detectar personas y movimiento</label>
+    <label class="fila"><input type="checkbox" data-aj="movimiento"> Grabar también el movimiento sin personas</label>
+    <label class="fila"><input type="checkbox" data-aj="alarma"> Alarma automática al ver una persona</label>
+    <label class="fila"><input type="checkbox" data-aj="horario"> Alarma solo en este horario</label>
+    <label class="fila">De <input type="time" data-aj="desde"> a <input type="time" data-aj="hasta"></label>
+    <label>Nombre de la cámara <input data-aj="nombre" maxlength="30"></label>
+    <div class="fila" data-solo="camara">
+      <button id="zona">Marcar zona de vigilancia</button>
+      <button id="sinZona">Vigilar todo</button>
+    </div>
+    <div data-solo="camara">Código: <code id="codigo"></code>
+      <div class="fila"><button id="copiar">Copiar enlace para ver</button><button id="nuevoCodigo">Cambiar código</button></div>
+    </div>
+    <label class="fila" data-solo="visor"><input type="checkbox" id="descargar"> Guardar cada grabación también en Descargas</label>
+  </details>
+
+  <section class="tarjeta">
+    <div class="fila entre"><h2>Eventos</h2>
+      <select id="filtro"><option value="">Todos</option><option value="persona">Personas</option><option value="movimiento">Movimiento</option></select>
+      <button id="borrarTodo">Borrar todo</button></div>
+    <p id="resumen"></p>
+    <ul id="lista"></ul>
+  </section>
 </main>
 
 <div id="alerta" hidden><b>⚠️ PERSONA DETECTADA</b><button id="silenciar">Silenciar</button></div>
 <div id="negro" hidden>Vigilando. Toca para volver.</div>
-
-<section id="grabaciones" hidden>
-  <h2>Grabaciones guardadas en este equipo</h2>
-  <ul id="lista"></ul>
-</section>
+<audio id="voz" autoplay></audio>
 
 <script src="vendor/tf.min.js"></script>
 <script src="vendor/peerjs.min.js"></script>
