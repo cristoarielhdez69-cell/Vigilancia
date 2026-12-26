@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const estado = t => { $('estado').textContent = t; };
 const MINUTO = 60000, DIA = 86400000, MAX_EVENTOS = 500 * 1048576, MAX_CONTINUO = 3500 * 1048576;
-const COLA = 8000, ESPERA_ALARMA = 3000, DURACION_ALARMA = 30000, PAUSA_ALARMA = 60000;
+const COLA = 8000, ESPERA_ALARMA = 3000, DURACION_ALARMA = 30000, PAUSA_ALARMA = 60000, SIN_NADIE = 4000;
 const CALIDADES = {
   baja:  { ancho: 320,  alto: 240, cps: 10, bits: 200000 },
   media: { ancho: 640,  alto: 480, cps: 15, bits: 600000 },
@@ -187,13 +187,16 @@ function alerta(activa) {
   tocar(activa && aj.sirena);
   if (nueva && modo === 'visor' && window.Notification?.permission === 'granted') try { new Notification('Persona detectada', { body: aj.nombre }); } catch {}
 }
-function dispararAlarma() {
-  clearTimeout(finSirena); finSirena = setTimeout(pararAlarma, DURACION_ALARMA);
+let alarmaAuto = false;
+function dispararAlarma(manual) {
+  clearTimeout(finSirena);
+  alarmaAuto = !manual;
+  if (manual) finSirena = setTimeout(pararAlarma, DURACION_ALARMA);
   const antes = sonando;
   alerta(true);
   if (!antes) informar();
 }
-function pararAlarma() { clearTimeout(finSirena); alerta(false); informar(); }
+function pararAlarma() { clearTimeout(finSirena); alarmaAuto = false; alerta(false); informar(); }
 function detenerPorUsuario() {
   silencioHasta = Date.now() + PAUSA_ALARMA;
   pararAlarma();
@@ -246,7 +249,7 @@ function crearPeer(id) {
 }
 
 /* ---------- Modo cámara ---------- */
-let flujo, peer, modelo, frente = false, lenteId = '', lentes = [], luz = false, silencioHasta = 0, bateria = '';
+let flujo, peer, modelo, rapido, frente = false, lenteId = '', lentes = [], luz = false, silencioHasta = 0, bateria = '';
 let evento = null, continuo = null, ultimoEvento = null, hoy = 0;
 const visores = new Map();
 
@@ -425,7 +428,7 @@ function escuchar() {
 const enZona = (x, y) => !aj.zona || (x >= aj.zona[0] && x <= aj.zona[2] && y >= aj.zona[1] && y <= aj.zona[3]);
 const chico = document.createElement('canvas'); chico.width = 96; chico.height = 72;
 const chicoCtx = chico.getContext('2d', { willReadFrequently: true });
-let anterior = null, movidas = 0, desdePersona = 0, fallos = 2, vistaPersona = 0;
+let anterior = null, movidas = 0, desdePersona = 0, fallos = 2, vistaPersona = 0, vuelta = 0, porLento = false;
 function mirarCambios(v) {
   chicoCtx.drawImage(v, 0, 0, 96, 72);
   const d = chicoCtx.getImageData(0, 0, 96, 72).data, gris = new Uint8Array(96 * 72);
@@ -444,6 +447,22 @@ function mirarCambios(v) {
   anterior = gris;
   const parte = cambios / (total || 1);
   return { luz: luzTotal / gris.length, hay: parte > 0.002 * (12 - aj.sensibilidad) && parte < 0.7, caja: [x1 / 96, y1 / 72, (x2 + 1) / 96, (y2 + 1) / 72] };
+}
+// Detector especializado en personas: rápido y capaz de reconocer cuerpos parciales
+async function buscarCuerpos(v, brillo) {
+  const salida = tf.tidy(() => {
+    const img = tf.browser.fromPixels(v).toFloat().mul(brillo).clipByValue(0, 255);
+    const [h, w] = img.shape;
+    const lado = n => Math.max(32, Math.round(n * 320 / Math.max(h, w) / 32) * 32);
+    return rapido.execute(tf.image.resizeBilinear(img, [lado(h), lado(w)]).expandDims(0).toInt());
+  });
+  const filas = (await salida.array())[0];
+  salida.dispose();
+  const min = Math.max(0.1, 0.4 - aj.sensibilidad * 0.033);
+  // cada fila: 17 puntos del cuerpo (y, x, confianza) y después la caja y su confianza
+  return filas.filter(f => f[55] >= min && f.slice(0, 51).filter((n, i) => i % 3 === 2 && n > 0.25).length >= 5)
+    .map(f => ({ caja: [f[52], f[51], f[54], f[53]] }))
+    .filter(p => enZona((p.caja[0] + p.caja[2]) / 2, (p.caja[1] + p.caja[3]) / 2));
 }
 async function buscar(v, [a, b, c, d], brillo) {
   const salida = tf.tidy(() => {
@@ -480,10 +499,14 @@ async function vigilar() {
       const cambio = mirarCambios(v);
       const brillo = cambio.luz < 70 ? Math.min(2.5, 90 / (cambio.luz + 5)) : 1;
       let personas = [];
-      if (modelo) {
-        personas = await buscar(v, [0, 0, 1, 1], Math.max(1, brillo));
-        if (!personas.length && cambio.hay) personas = await buscar(v, ampliar(cambio.caja), Math.max(1, brillo));
-      }
+      const luzExtra = Math.max(1, brillo);
+      if (rapido) personas = await buscarCuerpos(v, luzExtra);
+      // segunda opinión: cuando hay movimiento, o cada 4 lecturas por si alguien está quieto y lejos
+      if (modelo && !personas.length && (cambio.hay || !rapido || porLento || ++vuelta % 4 === 0)) {
+        personas = await buscar(v, [0, 0, 1, 1], luzExtra);
+        if (!personas.length && cambio.hay) personas = await buscar(v, ampliar(cambio.caja), luzExtra);
+        porLento = personas.length > 0;   // solo la ve el segundo detector: seguir usándolo
+      } else porLento = false;
       dibujar(personas);
       movidas = cambio.hay ? movidas + 1 : 0;
       const t = Date.now();
@@ -495,17 +518,19 @@ async function vigilar() {
         // alarma solo si sigue ahí 3 segundos
         if (t - desdePersona >= ESPERA_ALARMA && aj.alarma && enHorario() && t > silencioHasta) dispararAlarma();
       } else { fallos++; if (movidas >= 2) registrar('movimiento'); }
-    } else { movidas = 0; anterior = null; }
+    } else { movidas = 0; anterior = null; fallos++; }
+    // si ya no se ve a nadie, la alarma se apaga sola
+    if (sonando && alarmaAuto && fallos >= 3 && Date.now() - vistaPersona > SIN_NADIE) pararAlarma();
     if (evento && evento.clase !== 'manual' && Date.now() - evento.visto > COLA) pararEvento();
   } catch (e) { console.error(e); estado('Error en el detector: ' + e.message); }
-  setTimeout(vigilar, 400);
+  setTimeout(vigilar, 250);
 }
 
 async function ejecutar(m) {
   if (m.cmd === 'linterna') await linterna();
   if (m.cmd === 'girar') await girar();
   if (m.cmd === 'lente' && lentes.some(l => l.id === m.id)) await elegirLente(m.id);
-  if (m.cmd === 'sonar') { silencioHasta = 0; dispararAlarma(); }
+  if (m.cmd === 'sonar') { silencioHasta = 0; dispararAlarma(true); }
   if (m.cmd === 'callar') detenerPorUsuario();
   if (m.cmd === 'grabar') grabarManual();
   if (m.cmd === 'ajustes') {
@@ -601,6 +626,8 @@ async function modoCamara() {
   }, 3000);
   setInterval(escuchar, 200);
   vigilar();
+  try { rapido = await tf.loadGraphModel('modelo/movenet-multipose.json'); }
+  catch { estado('Falta el detector nuevo en la carpeta modelo'); }
   try { modelo = await tf.loadGraphModel('modelo/centernet.json'); }
   catch { estado('No se pudo cargar el detector. Recarga la página.'); }
 }
@@ -624,7 +651,7 @@ function conectar() {
       $('monitor').classList.add('en-linea');
       estado('Conectado');
     });
-    c.on('close', () => { $('monitor').classList.remove('en-linea'); ultimoLatido = 0; });
+    c.on('close', () => { if (visorPeer !== p) return; alerta(false); $('monitor').classList.remove('en-linea'); ultimoLatido = 0; });
     const k = datosCanal = p.connect('vig-' + codigo, { reliable: true, label: 'datos' });
     k.on('open', () => { if (!document.querySelector('[data-panel=historial]').hidden) cargarDia(); });
     k.on('data', m => { pendientes.get(m.r)?.(m.valor); pendientes.delete(m.r); });
