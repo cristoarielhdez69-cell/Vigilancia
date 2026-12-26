@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mi Vigilancia</title>
+<link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+<header><b>Mi Vigilancia</b><span id="estado">Listo</span></header>
+
+<main id="inicio">
+  <button class="grande" id="irCamara">📷 Usar este equipo como CÁMARA</button>
+  <button class="grande" id="irVisor">👁️ VER mi cámara</button>
+</main>
+
+<main id="camara" hidden>
+  <div class="pantalla"><video id="videoCam" autoplay muted playsinline></video><canvas id="cajas"></canvas></div>
+  <div class="tarjeta">
+    <div>Código de la cámara: <code id="codigo"></code></div>
+    <button id="copiar">Copiar enlace para ver</button>
+  </div>
+  <div class="controles">
+    <label><input type="checkbox" id="detectar" checked> Detectar personas</label>
+    <label><input type="checkbox" id="alarmaOn" checked> Alarma automática</label>
+    <label>Sensibilidad <select id="sensibilidad"><option value="0.55">Baja</option><option value="0.4" selected>Media</option><option value="0.3">Alta</option></select></label>
+    <button id="girar">Cambiar cámara</button>
+    <button id="linterna">Linterna</button>
+    <button id="oscurecer">Oscurecer pantalla</button>
+  </div>
+</main>
+
+<main id="visor" hidden>
+  <form id="conectar" class="tarjeta">
+    <input id="entrada" placeholder="Código de la cámara" autocomplete="off" required>
+    <button>Conectar</button>
+  </form>
+  <div class="pantalla"><video id="videoVis" autoplay muted playsinline></video></div>
+  <div class="controles">
+    <button id="sonido">🔊 Activar sonido</button>
+    <button data-cmd="alarma">Alarma sí/no</button>
+    <button data-cmd="linterna">Linterna</button>
+    <button data-cmd="sonar">Probar alarma en la cámara</button>
+    <label><input type="checkbox" id="descargar"> Guardar también en Descargas</label>
+  </div>
+</main>
+
+<div id="alerta" hidden><b>⚠️ PERSONA DETECTADA</b><button id="silenciar">Silenciar</button></div>
+<div id="negro" hidden>Vigilando. Toca para volver.</div>
+
+<section id="grabaciones" hidden>
+  <h2>Grabaciones guardadas en este equipo</h2>
+  <ul id="lista"></ul>
+</section>
+
+<script src="vendor/tf.min.js"></script>
+<script src="vendor/peerjs.min.js"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
