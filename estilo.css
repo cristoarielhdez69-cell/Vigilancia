@@ -69,3 +69,4 @@ details{margin-bottom:12px}summary{cursor:pointer;padding:8px 0;color:var(--nara
 .mini #lente{width:100%}
 .mini #alerta{top:auto;bottom:6px;left:6px;right:6px;padding:8px}
 dialog details label{display:grid;gap:6px;margin-bottom:10px}dialog details label.fila{display:flex}
+#red{padding:8px 4px 0;font-size:.85rem;color:#98a2c0}.mini #red{display:none!important}

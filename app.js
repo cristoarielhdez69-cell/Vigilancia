@@ -759,6 +759,7 @@ function conectar() {
   visorPeer?.destroy();
   ultimoLatido = Date.now();
   estado('Conectando…');
+  inicioConexion = Date.now(); tardo = 0; previo = null; llamadaVis = null; $('red').textContent = '📶 Conectando…';
   const p = visorPeer = crearPeer();
   p.on('open', () => {
     if (visorPeer !== p) return;
@@ -783,8 +784,9 @@ function conectar() {
     llamada.on('stream', s => {
       if (visorPeer !== p) return;
       $('video').srcObject = s; $('video').play().catch(() => {});
-      // un pequeño margen de reserva suaviza los tirones de la red
-      for (const r of llamada.peerConnection.getReceivers()) if ('jitterBufferTarget' in r) r.jitterBufferTarget = 400;
+      llamadaVis = llamada;
+      // margen pequeño: suaviza un poco sin añadir retraso
+      for (const r of llamada.peerConnection.getReceivers()) if ('jitterBufferTarget' in r) r.jitterBufferTarget = 100;
     });
   });
   p.on('error', e => {
@@ -794,6 +796,33 @@ function conectar() {
     ultimoLatido = Date.now() - 22000;   // reintenta pronto
   });
 }
+/* ---------- Medidor de conexión ---------- */
+let llamadaVis = null, inicioConexion = 0, tardo = 0, previo = null;
+async function medir() {
+  const pc = llamadaVis?.peerConnection;
+  if (!pc || enRejilla) return;
+  const datos = await pc.getStats();
+  let video, par;
+  datos.forEach(s => {
+    if (s.type === 'inbound-rtp' && s.kind === 'video') video = s;
+    if (s.type === 'transport' && s.selectedCandidatePairId) par = datos.get(s.selectedCandidatePairId);
+  });
+  if (!par) datos.forEach(s => { if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') par = s; });
+  if (!video?.bytesReceived) return;
+  tardo ||= (Date.now() - inicioConexion) / 1000;
+  if (previo && video.timestamp > previo.timestamp) {
+    const seg = (video.timestamp - previo.timestamp) / 1000;
+    const kbps = Math.round((video.bytesReceived - previo.bytesReceived) * 8 / seg / 1000);
+    const fps = Math.round(((video.framesDecoded || 0) - (previo.framesDecoded || 0)) / seg);
+    const perdidos = Math.max(0, video.packetsLost - previo.packetsLost), recibidos = video.packetsReceived - previo.packetsReceived;
+    const perdida = Math.round(perdidos / (perdidos + recibidos || 1) * 100);
+    const ruta = [par?.localCandidateId, par?.remoteCandidateId].some(id => datos.get(id)?.candidateType === 'relay') ? 'por servidor intermedio' : 'directa';
+    const ida = Math.round((par?.currentRoundTripTime || 0) * 1000);
+    $('red').textContent = `📶 Ruta ${ruta} · ${kbps} kbps · ${fps} imágenes/s · ${video.frameWidth || 0}×${video.frameHeight || 0} · respuesta ${ida} ms · pérdida ${perdida}% · conectó en ${tardo.toFixed(0)} s`;
+  }
+  previo = video;
+}
+
 function modoVisor(inicial) {
   modo = 'visor';
   codigo = inicial || localStorage.ver || '';
@@ -806,6 +835,7 @@ function modoVisor(inicial) {
   };
   $('conectar').onsubmit = e => { e.preventDefault(); desbloquearAudio(); window.Notification?.requestPermission(); usar(); };
   if (codigo) usar();
+  setInterval(medir, 3000);
   // si la imagen se queda congelada, se vuelve a conectar sola
   let posicion = 0, quieto = 0;
   setInterval(() => {
