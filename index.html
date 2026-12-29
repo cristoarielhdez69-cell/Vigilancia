@@ -27,6 +27,7 @@
   <nav class="pestanas">
     <button data-vista="vivo" class="activo">En vivo</button>
     <button data-vista="historial">Grabaciones 24 h</button>
+    <button data-vista="camaras" data-solo="visor">Mis cámaras</button>
   </nav>
 
   <section data-panel="vivo">
@@ -46,6 +47,11 @@
     <div class="pie"><span id="ultimo">Sin eventos todavía</span><span id="hoy"></span></div>
   </section>
 
+  <section data-panel="camaras" hidden>
+    <form id="agregar" class="fila"><input id="nuevaCam" placeholder="Código de otra cámara" autocomplete="off" required><button>Añadir cámara</button></form>
+    <div id="rejilla"></div>
+  </section>
+
   <section data-panel="historial" hidden>
     <div class="fila"><input type="date" id="dia">
       <select id="filtro"><option value="">Todo</option><option value="persona">Personas</option><option value="movimiento">Movimiento</option><option value="sonido">Sonido</option><option value="manual">Grabadas por mí</option></select>
@@ -61,6 +67,7 @@
 <dialog id="ajustes">
   <h2>Ajustes</h2>
   <label>Calidad de imagen<select data-aj="calidad"><option value="baja">Baja (ahorra datos)</option><option value="media">Estándar</option><option value="alta">Alta (HD)</option></select></label>
+  <label class="fila"><input type="checkbox" data-aj="fluida"> Priorizar video fluido (baja la nitidez si la red va lenta)</label>
   <label>Lente de la cámara<select id="lentes"></select></label>
   <label>Sensibilidad: <output id="nivel"></output><input type="range" min="1" max="10" data-aj="sensibilidad"></label>
   <label class="fila"><input type="checkbox" data-aj="detectar"> Detectar personas y movimiento</label>
@@ -73,9 +80,26 @@
   <label>Nombre de la cámara<input data-aj="nombre" maxlength="30"></label>
   <div data-solo="camara">
     <div class="fila"><button id="zona">Marcar zona de vigilancia</button><button id="sinZona">Vigilar todo</button></div>
-    Código: <code id="codigo"></code>
-    <div class="fila"><button id="copiar">Copiar enlace para ver</button><button id="nuevoCodigo">Cambiar código</button></div>
+    Código actual: <code id="codigo"></code>
+    <div class="fila"><input id="miCodigo" placeholder="Escribe tu propio código" maxlength="40" autocomplete="off" autocapitalize="off"><button id="guardarCodigo">Usar este código</button></div>
+    <small>Mínimo 8 caracteres, con letras y números (puedes usar guiones). No uses tu nombre ni tu teléfono.</small>
+    <div class="fila"><button id="copiar">Copiar enlace para ver</button><button id="nuevoCodigo">Código al azar</button></div>
   </div>
+  <details data-solo="camara"><summary>Copia fuera de casa (Telegram)</summary>
+    <label>Token de tu bot<input id="tgToken" type="password" autocomplete="off"></label>
+    <label>Número de chat<input id="tgChat" inputmode="numeric" autocomplete="off"></label>
+    <div class="fila"><button id="tgBuscar">Buscar mi chat</button><button id="tgProbar">Enviar prueba</button></div>
+    <label class="fila"><input type="checkbox" id="tgFoto"> Enviar foto al ver una persona</label>
+    <label class="fila"><input type="checkbox" id="tgVideo"> Enviar también el video (gasta más datos)</label>
+    <p id="tgEstado">Sin configurar</p>
+  </details>
+  <details><summary>Conexión desde la calle (servidor TURN)</summary>
+    <label>Servidor y puerto<input id="turnUrl" placeholder="ejemplo.com:3478" autocomplete="off" autocapitalize="off"></label>
+    <label>Usuario<input id="turnUser" autocomplete="off" autocapitalize="off"></label>
+    <label>Contraseña<input id="turnPass" type="password" autocomplete="off"></label>
+    <div class="fila"><button id="turnGuardar">Guardar</button><button id="turnProbar">Probar</button></div>
+    <p id="turnEstado"></p>
+  </details>
   <form method="dialog"><button class="principal">Cerrar</button></form>
 </dialog>
 

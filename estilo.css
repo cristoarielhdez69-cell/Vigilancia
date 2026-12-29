@@ -57,3 +57,14 @@ code{color:var(--naranja);user-select:all;word-break:break-all}
 #activarAudio{position:fixed;left:12px;right:12px;bottom:90px;z-index:4;background:var(--naranja);color:#141414}
 #negro{position:fixed;inset:0;z-index:3;background:#000;color:#333;display:grid;place-items:center}
 main:has(.en-linea) #conectar{display:none}
+#miCodigo,#nuevaCam{flex:1;min-width:0}
+details{margin-bottom:12px}summary{cursor:pointer;padding:8px 0;color:var(--naranja)}
+#rejilla{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,420px),1fr));gap:10px;margin-top:10px}
+.celda{background:var(--panel);border:1px solid var(--borde);border-radius:14px;overflow:hidden}
+.celda iframe{display:block;width:100%;aspect-ratio:4/3;border:0;background:#000}
+.celda .fila{padding:8px}.celda b{flex:1}
+.mini header,.mini .pestanas,.mini #conectar,.mini .dock,.mini .pie,.mini .flota{display:none!important}
+.mini main{padding:0}.mini .monitor{border:0;border-radius:0}.mini .pantalla{min-height:0}
+.mini #lente{width:100%}
+.mini #alerta{top:auto;bottom:6px;left:6px;right:6px;padding:8px}
+dialog details label{display:grid;gap:6px;margin-bottom:10px}dialog details label.fila{display:flex}

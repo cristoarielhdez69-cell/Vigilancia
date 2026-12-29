@@ -1,6 +1,8 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const estado = t => { $('estado').textContent = t; };
+const mini = new URLSearchParams(location.search).has('mini');   // vista pequeña dentro de "Mis cámaras"
+if (mini) document.body.classList.add('mini');
 const MINUTO = 60000, DIA = 86400000, MAX_EVENTOS = 500 * 1048576, MAX_CONTINUO = 3500 * 1048576;
 const COLA = 8000, ESPERA_ALARMA = 3000, DURACION_ALARMA = 30000, PAUSA_ALARMA = 60000, SIN_NADIE = 4000;
 const CALIDADES = {
@@ -10,7 +12,7 @@ const CALIDADES = {
 };
 const CLASES = { persona: ['🧍 Persona', '#ff4d4d'], movimiento: ['🌀 Movimiento', '#4c8dff'], sonido: ['🔊 Sonido', '#ffd23f'], manual: ['⏺ Manual', '#35d29a'] };
 const AJUSTES = { calidad: 'media', sensibilidad: 6, detectar: true, oir: true, alarma: true, sirena: true,
-  continuo: false, horario: false, desde: '22:00', hasta: '06:00', nombre: 'Mi cámara', zona: null };
+  continuo: false, fluida: true, horario: false, desde: '22:00', hasta: '06:00', nombre: 'Mi cámara', zona: null };
 const leer = k => { try { return JSON.parse(localStorage[k] || '{}'); } catch { return {}; } };
 let aj = { ...AJUSTES, ...leer('ajustes') };
 const local = { giro: 0, ...leer('local') };   // cosas propias de cada equipo
@@ -37,11 +39,11 @@ $('salir').innerHTML = icono('atras'); $('bAjustes').innerHTML = icono('ajustes'
 
 /* ---------- Base de datos ---------- */
 const db = new Promise((ok, mal) => {
-  const r = indexedDB.open('vigilancia', 2);
+  const r = indexedDB.open('vigilancia', 3);
   r.onupgradeneeded = () => {
-    for (const n of ['clips', 'continuo', 'marcas']) if (!r.result.objectStoreNames.contains(n)) r.result.createObjectStore(n, { keyPath: 'id' });
+    for (const n of ['clips', 'continuo', 'marcas', 'cola']) if (!r.result.objectStoreNames.contains(n)) r.result.createObjectStore(n, { keyPath: 'id' });
   };
-  r.onsuccess = () => ok(r.result);
+  r.onsuccess = () => { r.result.onversionchange = () => { r.result.close(); location.reload(); }; ok(r.result); };
   r.onerror = () => mal(r.error);
 });
 async function tienda(nombre, modoBD, accion) {
@@ -241,8 +243,14 @@ $('zoom').onclick = () => { zoom = zoom >= 3 ? 1 : zoom + 0.5; encuadrar(); };
 $('video').onresize = () => { encuadrar(); dibujar([]); };
 
 /* ---------- Conexión ---------- */
+function servidoresIce() {
+  const t = leer('turn');
+  if (!t.url) return CONFIG.iceServers;
+  const u = 'turn:' + t.url.replace(/^turns?:/, '');
+  return [...CONFIG.iceServers, { urls: [u, u + '?transport=tcp'], username: t.user, credential: t.pass }];
+}
 function crearPeer(id) {
-  const op = { config: { iceServers: CONFIG.iceServers }, ...(CONFIG.servidor || {}) };
+  const op = { config: { iceServers: servidoresIce() }, ...(CONFIG.servidor || {}) };
   const p = id ? new Peer(id, op) : new Peer(op);
   p.on('disconnected', () => setTimeout(() => { if (!p.destroyed && p.disconnected) p.reconnect(); }, 2000));
   return p;
@@ -289,13 +297,31 @@ async function reabrir() {
   catch { lenteId = ''; estado('Cámara ocupada. Reintentando…'); setTimeout(reabrir, 5000); }
   reabriendo = false;
 }
-function limitar(llamada) {
+function limitar(llamada, factor = 1) {
   for (const s of llamada?.peerConnection?.getSenders() || []) {
     if (s.track?.kind !== 'video') continue;
+    if (aj.fluida) s.track.contentHint = 'motion';
     const p = s.getParameters();
     if (!p.encodings?.length) continue;
-    p.encodings[0].maxBitrate = CALIDADES[aj.calidad].bits;
+    p.encodings[0].maxBitrate = Math.round(CALIDADES[aj.calidad].bits * factor);
+    p.encodings[0].scaleResolutionDownBy = factor < 0.5 ? 2 : 1;
+    p.degradationPreference = aj.fluida ? 'maintain-framerate' : 'balanced';
     s.setParameters(p).catch(() => {});
+  }
+}
+// Mira cómo llega el video a cada visor y baja o sube el envío para que no se trabe
+async function adaptar() {
+  for (const v of visores.values()) {
+    const pc = v.llamada?.peerConnection;
+    if (!pc || pc.connectionState !== 'connected') continue;
+    let perdida = 0, demora = 0;
+    (await pc.getStats()).forEach(s => {
+      if (s.type === 'remote-inbound-rtp' && s.kind === 'video') { perdida = s.fractionLost || 0; demora = s.roundTripTime || 0; }
+    });
+    let f = v.factor || 1;
+    if (aj.fluida && (perdida > 0.05 || demora > 0.8)) f = Math.max(0.2, f * 0.7);
+    else if (perdida < 0.02) f = Math.min(1, f * 1.15);
+    if (f !== v.factor) { v.factor = f; limitar(v.llamada, f); }
   }
 }
 async function aplicarCalidad() {
@@ -360,6 +386,7 @@ function empezarEvento(clase) {
     if (evento === actual) evento = null;
     await tienda('clips', 'readwrite', s => s.put({ id: actual.id, clase: actual.clase, mini: actual.mini, blob }));
     await recortar('clips', MAX_EVENTOS, 30 * DIA);
+    if (actual.clase === 'persona' && tg().video) await encolar('video', blob, actual.id);
     informar();
   });
   evento = actual;
@@ -392,6 +419,7 @@ function marcar(clase) {
   const t = Date.now();
   let m = marcas[clase];
   if (!m || t - m.fin > COLA) {
+    if (clase === 'persona') copiarFoto();
     m = marcas[clase] = { id: t + Object.keys(CLASES).indexOf(clase) / 10, clase, fin: t + 1000 };
     hoy++; ultimoEvento = { clase, t };
   }
@@ -406,6 +434,81 @@ function registrar(clase) {
     if (clase === 'persona' || (clase === 'movimiento' && evento.clase === 'sonido')) evento.clase = clase;
   }
 }
+
+/* ---------- Copia fuera de casa (Telegram) ---------- */
+const tg = () => ({ token: '', chat: '', foto: true, video: false, ...leer('telegram') });
+let ultimaFoto = 0, enviando = false;
+async function telegram(metodo, datos) {
+  const r = await fetch(`${CONFIG.telegramApi || 'https://api.telegram.org'}/bot${tg().token}/${metodo}`,
+    { method: 'POST', body: datos, signal: AbortSignal.timeout(120000) });
+  const j = await r.json();
+  if (!j.ok) throw Object.assign(new Error(j.description || 'Error ' + r.status), { codigo: r.status });
+  return j.result;
+}
+async function encolar(tipo, blob, id) {
+  if (!tg().token || !tg().chat) return;
+  await tienda('cola', 'readwrite', s => s.put({ id: id + (tipo === 'foto' ? 0.5 : 0), tipo, blob }));
+  const sobran = (await todos('cola')).sort((a, b) => b.id - a.id).slice(40);
+  for (const x of sobran) await borrar('cola', x.id);
+  vaciarCola();
+}
+function copiarFoto() {
+  if (!tg().foto || Date.now() - ultimaFoto < MINUTO) return;
+  ultimaFoto = Date.now();
+  const v = $('video'), c = document.createElement('canvas');
+  c.width = v.videoWidth; c.height = v.videoHeight;
+  c.getContext('2d').drawImage(v, 0, 0);
+  const id = Date.now();
+  c.toBlob(b => b && encolar('foto', b, id), 'image/jpeg', 0.8);
+}
+// Lo que no se pueda enviar (sin internet) queda pendiente y se reintenta
+async function vaciarCola() {
+  if (enviando || !tg().token || !tg().chat) return;
+  enviando = true;
+  try {
+    for (const x of (await todos('cola')).sort((a, b) => a.id - b.id)) {
+      const f = new FormData(), mp4 = x.blob.type.includes('mp4');
+      const [metodo, campo, nombre] = x.tipo === 'foto' ? ['sendPhoto', 'photo', 'persona.jpg']
+        : mp4 ? ['sendVideo', 'video', 'persona.mp4'] : ['sendDocument', 'document', 'persona.webm'];
+      f.append('chat_id', tg().chat);
+      f.append('caption', `Persona · ${aj.nombre} · ${new Date(x.id).toLocaleString('es')}`);
+      f.append(campo, x.blob, nombre);
+      try { await telegram(metodo, f); }
+      catch (e) { if (e.codigo !== 400 && e.codigo !== 413) throw e; }
+      await borrar('cola', x.id);
+      $('tgEstado').textContent = 'Último envío correcto: ' + hora(Date.now());
+    }
+  } catch (e) {
+    $('tgEstado').textContent = 'No se pudo enviar (' + e.message + '). Se reintentará.';
+  } finally { enviando = false; }
+}
+function prepararTelegram() {
+  const c = tg();
+  $('tgToken').value = c.token; $('tgChat').value = c.chat; $('tgFoto').checked = c.foto; $('tgVideo').checked = c.video;
+  if (c.token && c.chat) $('tgEstado').textContent = 'Configurado';
+  setInterval(vaciarCola, 30000);
+  addEventListener('online', vaciarCola);
+  vaciarCola();
+}
+function guardarTelegram() {
+  localStorage.telegram = JSON.stringify({ token: $('tgToken').value.trim(), chat: $('tgChat').value.trim(), foto: $('tgFoto').checked, video: $('tgVideo').checked });
+}
+for (const id of ['tgToken', 'tgChat', 'tgFoto', 'tgVideo']) $(id).onchange = guardarTelegram;
+$('tgBuscar').onclick = async () => {
+  guardarTelegram();
+  try {
+    const chat = (await telegram('getUpdates', new FormData())).map(u => u.message?.chat).filter(c => c?.type === 'private').at(-1);
+    if (!chat) { $('tgEstado').textContent = 'Primero abre tu bot en Telegram, escríbele "hola" y vuelve a pulsar.'; return; }
+    $('tgChat').value = chat.id; guardarTelegram();
+    $('tgEstado').textContent = `Chat de ${chat.first_name} encontrado. Comprueba que eres tú y pulsa "Enviar prueba".`;
+  } catch (e) { $('tgEstado').textContent = 'No se pudo: ' + e.message; }
+};
+$('tgProbar').onclick = async () => {
+  guardarTelegram();
+  const f = new FormData(); f.append('chat_id', tg().chat); f.append('text', 'Prueba de Mi Vigilancia: la copia funciona.');
+  try { await telegram('sendMessage', f); $('tgEstado').textContent = 'Prueba enviada. Revisa Telegram.'; vaciarCola(); }
+  catch (e) { $('tgEstado').textContent = 'No se pudo: ' + e.message; }
+};
 
 /* ---------- Detección de sonido ---------- */
 let analizador, muestras, ambiente = 0.01, ruidos = 0;
@@ -428,7 +531,7 @@ function escuchar() {
 const enZona = (x, y) => !aj.zona || (x >= aj.zona[0] && x <= aj.zona[2] && y >= aj.zona[1] && y <= aj.zona[3]);
 const chico = document.createElement('canvas'); chico.width = 96; chico.height = 72;
 const chicoCtx = chico.getContext('2d', { willReadFrequently: true });
-let anterior = null, movidas = 0, desdePersona = 0, fallos = 2, vistaPersona = 0, vuelta = 0, porLento = false;
+let ultimoLento = 0, anterior = null, movidas = 0, desdePersona = 0, fallos = 2, vistaPersona = 0, porLento = false;
 function mirarCambios(v) {
   chicoCtx.drawImage(v, 0, 0, 96, 72);
   const d = chicoCtx.getImageData(0, 0, 96, 72).data, gris = new Uint8Array(96 * 72);
@@ -493,7 +596,8 @@ function dibujar(personas) {
   personas.forEach(p => rect(p.caja, '#ff4d4d'));
 }
 async function vigilar() {
-  const v = $('video');
+  const v = $('video'), inicio = performance.now();
+  let activo = false;
   try {
     if (aj.detectar && v.videoWidth && !document.hidden && !marcando) {
       const cambio = mirarCambios(v);
@@ -502,12 +606,14 @@ async function vigilar() {
       const luzExtra = Math.max(1, brillo);
       if (rapido) personas = await buscarCuerpos(v, luzExtra);
       // segunda opinión: cuando hay movimiento, o cada 4 lecturas por si alguien está quieto y lejos
-      if (modelo && !personas.length && (cambio.hay || !rapido || porLento || ++vuelta % 4 === 0)) {
+      if (modelo && !personas.length && (cambio.hay || !rapido || porLento || Date.now() - ultimoLento > 5000)) {
+        ultimoLento = Date.now();
         personas = await buscar(v, [0, 0, 1, 1], luzExtra);
         if (!personas.length && cambio.hay) personas = await buscar(v, ampliar(cambio.caja), luzExtra);
         porLento = personas.length > 0;   // solo la ve el segundo detector: seguir usándolo
       } else porLento = false;
       dibujar(personas);
+      activo = cambio.hay || personas.length > 0 || sonando;
       movidas = cambio.hay ? movidas + 1 : 0;
       const t = Date.now();
       if (personas.length) {
@@ -523,7 +629,8 @@ async function vigilar() {
     if (sonando && alarmaAuto && fallos >= 3 && Date.now() - vistaPersona > SIN_NADIE) pararAlarma();
     if (evento && evento.clase !== 'manual' && Date.now() - evento.visto > COLA) pararEvento();
   } catch (e) { console.error(e); estado('Error en el detector: ' + e.message); }
-  setTimeout(vigilar, 250);
+  // descansa al menos lo que tardó, para que el celular siga enviando video sin trabarse
+  setTimeout(vigilar, Math.max(activo ? 200 : 700, performance.now() - inicio));
 }
 
 async function ejecutar(m) {
@@ -593,7 +700,7 @@ function publicar() {
   p.on('error', e => {
     if (e.type === 'peer-unavailable') return;
     $('monitor').classList.remove('en-linea');
-    estado('Sin conexión (' + e.type + '). Sigo vigilando.');
+    estado(e.type === 'unavailable-id' ? 'Ese código está ocupado. Si no se libera en un minuto, elige otro.' : 'Sin conexión (' + e.type + '). Sigo vigilando.');
     setTimeout(() => { if (peer === p && (p.destroyed || e.type === 'unavailable-id')) { p.destroy(); publicar(); } }, 5000);
   });
 }
@@ -625,6 +732,8 @@ async function modoCamara() {
     informar();
   }, 3000);
   setInterval(escuchar, 200);
+  setInterval(adaptar, 3000);
+  prepararTelegram();
   vigilar();
   try { rapido = await tf.loadGraphModel('modelo/movenet-multipose.json'); }
   catch { estado('Falta el detector nuevo en la carpeta modelo'); }
@@ -647,6 +756,7 @@ function conectar() {
       ultimoLatido = Date.now();
       if (m.t !== 'estado' || visorPeer !== p) return;
       aj = { ...AJUSTES, ...m.aj }; mostrarAjustes(); pintarVivo(m); pintarLentes(m.lentes, m.lente);
+      recordarCamara(codigo, aj.nombre);
       alerta(m.sonando);
       $('monitor').classList.add('en-linea');
       estado('Conectado');
@@ -658,7 +768,12 @@ function conectar() {
   });
   p.on('call', llamada => {
     llamada.answer();
-    llamada.on('stream', s => { if (visorPeer !== p) return; $('video').srcObject = s; $('video').play().catch(() => {}); });
+    llamada.on('stream', s => {
+      if (visorPeer !== p) return;
+      $('video').srcObject = s; $('video').play().catch(() => {});
+      // un pequeño margen de reserva suaviza los tirones de la red
+      for (const r of llamada.peerConnection.getReceivers()) if ('jitterBufferTarget' in r) r.jitterBufferTarget = 400;
+    });
   });
   p.on('error', e => {
     if (visorPeer !== p) return;
@@ -674,19 +789,28 @@ function modoVisor(inicial) {
   abrirPanel();
   const usar = () => {
     codigo = $('entrada').value.trim().toLowerCase();
-    localStorage.ver = codigo; localStorage.modo = 'visor'; conectar();
+    if (!mini) { localStorage.ver = codigo; localStorage.modo = 'visor'; }
+    conectar();
   };
   $('conectar').onsubmit = e => { e.preventDefault(); desbloquearAudio(); window.Notification?.requestPermission(); usar(); };
   if (codigo) usar();
+  // si la imagen se queda congelada, se vuelve a conectar sola
+  let posicion = 0, quieto = 0;
+  setInterval(() => {
+    const v = $('video');
+    quieto = codigo && control?.open && v.srcObject && !v.paused && !document.hidden && v.currentTime === posicion ? quieto + 1 : 0;
+    posicion = v.currentTime;
+    if (quieto >= 4) { quieto = 0; conectar(); }
+  }, 3000);
   setInterval(() => {
     if (control?.open) control.send({ t: 'latido' });
-    if (codigo && Date.now() - ultimoLatido > 15000) conectar();
+    if (codigo && !enRejilla && Date.now() - ultimoLatido > 15000) conectar();
   }, 3000);
-  const volver = () => { if (codigo && !document.hidden && Date.now() - ultimoLatido > 6000) conectar(); };
+  const volver = () => { if (codigo && !enRejilla && !document.hidden && Date.now() - ultimoLatido > 6000) conectar(); };
   document.addEventListener('visibilitychange', volver);
-  addEventListener('online', () => codigo && conectar());
+  addEventListener('online', () => codigo && !enRejilla && conectar());
   addEventListener('pagehide', () => control?.open && control.send({ t: 'adios' }));
-  addEventListener('pageshow', e => e.persisted && conectar());
+  addEventListener('pageshow', e => e.persisted && !enRejilla && conectar());
 }
 async function empezarAHablar() {
   if (!control?.open) return estado('Sin conexión con la cámara');
@@ -704,6 +828,77 @@ function dejarDeHablar() {
   hablando?.close(); hablando = null;
   $('hablar').classList.remove('activo');
 }
+
+/* ---------- Varias cámaras ---------- */
+let enRejilla = false;
+const camaras = () => { const l = leer('camaras'); return Array.isArray(l) ? l : []; };
+const guardarCamaras = l => { localStorage.camaras = JSON.stringify(l); };
+function recordarCamara(cod, nombre) {
+  if (mini || !cod) return;
+  const l = camaras(), c = l.find(x => x.codigo === cod);
+  if (c?.nombre === nombre) return;
+  if (c) c.nombre = nombre; else l.push({ codigo: cod, nombre });
+  guardarCamaras(l);
+}
+function verCamara(cod) {
+  $('entrada').value = codigo = localStorage.ver = cod;
+  localStorage.modo = 'visor';
+  document.querySelector('[data-vista=vivo]').click();
+}
+function pintarRejilla() {
+  $('rejilla').replaceChildren(...camaras().map(c => {
+    const celda = document.createElement('div'); celda.className = 'celda';
+    const marco = document.createElement('iframe');
+    marco.allow = 'autoplay'; marco.src = location.pathname + '?mini=1#ver=' + encodeURIComponent(c.codigo);
+    const pie = document.createElement('div'); pie.className = 'fila';
+    const nombre = document.createElement('b'); nombre.textContent = c.nombre || c.codigo;
+    const boton = (t, f) => { const b = document.createElement('button'); b.textContent = t; b.onclick = f; return b; };
+    pie.append(nombre, boton('Abrir', () => verCamara(c.codigo)),
+      boton('Quitar', () => { if (confirm('¿Quitar esta cámara de la lista?')) { guardarCamaras(camaras().filter(x => x.codigo !== c.codigo)); pintarRejilla(); } }));
+    celda.append(marco, pie);
+    return celda;
+  }));
+}
+function mostrarRejilla(si) {
+  if (modo !== 'visor' || si === enRejilla) return;
+  enRejilla = si;
+  if (si) {   // se suelta la conexión grande para no gastar datos dos veces
+    control?.open && control.send({ t: 'adios' });
+    visorPeer?.destroy(); control = null; alerta(false); $('video').srcObject = null;
+    $('monitor').classList.remove('en-linea');
+    pintarRejilla(); estado('Mis cámaras');
+  } else { $('rejilla').replaceChildren(); if (codigo) conectar(); }
+}
+$('agregar').onsubmit = e => {
+  e.preventDefault();
+  const cod = $('nuevaCam').value.trim().toLowerCase();
+  if (cod) recordarCamara(cod, cod);
+  $('nuevaCam').value = ''; pintarRejilla();
+};
+
+/* ---------- Servidor intermedio ---------- */
+function prepararTurn() {
+  const t = leer('turn');
+  $('turnUrl').value = t.url || ''; $('turnUser').value = t.user || ''; $('turnPass').value = t.pass || '';
+}
+$('turnGuardar').onclick = () => {
+  localStorage.turn = JSON.stringify({ url: $('turnUrl').value.trim(), user: $('turnUser').value.trim(), pass: $('turnPass').value.trim() });
+  $('turnEstado').textContent = 'Guardado';
+  if (modo === 'camara') { [...visores.keys()].forEach(id => quitarVisor(id)); peer.destroy(); publicar(); }
+  else if (codigo) conectar();
+};
+$('turnProbar').onclick = async () => {
+  if (!leer('turn').url) { $('turnEstado').textContent = 'Primero guarda los datos del servidor'; return; }
+  $('turnEstado').textContent = 'Probando…';
+  const pc = new RTCPeerConnection({ iceServers: servidoresIce(), iceTransportPolicy: 'relay' });
+  const ok = await new Promise(fin => {
+    pc.onicecandidate = e => { if (e.candidate?.candidate.includes(' relay ')) fin(true); if (!e.candidate) fin(false); };
+    pc.createDataChannel('prueba'); pc.createOffer().then(o => pc.setLocalDescription(o));
+    setTimeout(() => fin(false), 15000);
+  });
+  pc.close();
+  $('turnEstado').textContent = ok ? '✅ El servidor responde' : '❌ No responde. Revisa servidor, usuario y contraseña.';
+};
 
 /* ---------- Zona de vigilancia ---------- */
 let marcando = false, inicioZona = null;
@@ -725,11 +920,12 @@ function abrirPanel() {
   $('inicio').hidden = true; $('panel').hidden = false;
   for (const id of ['salir', 'bAjustes', 'completa']) $(id).hidden = false;
   document.querySelectorAll('[data-solo]').forEach(e => { e.hidden = e.dataset.solo !== modo; });
-  mostrarAjustes(); encuadrar();
+  mostrarAjustes(); encuadrar(); prepararTurn();
 }
 document.querySelectorAll('[data-vista]').forEach(b => b.onclick = () => {
   document.querySelectorAll('[data-vista]').forEach(x => x.classList.toggle('activo', x === b));
   document.querySelectorAll('[data-panel]').forEach(x => { x.hidden = x.dataset.panel !== b.dataset.vista; });
+  mostrarRejilla(b.dataset.vista === 'camaras');
   if (b.dataset.vista === 'historial') cargarDia();
 });
 document.querySelectorAll('[data-aj]').forEach(e => {
@@ -738,6 +934,7 @@ document.querySelectorAll('[data-aj]').forEach(e => {
 const enCamara = (aqui, cmd) => () => modo === 'camara' ? aqui() : orden({ cmd });
 $('irCamara').onclick = modoCamara;
 $('irVisor').onclick = () => { desbloquearAudio(); modoVisor(); };
+if (mini) window.Notification = undefined;
 $('salir').onclick = () => {
   if (modo === 'camara' && !confirm('¿Dejar de vigilar?')) return;
   delete localStorage.modo; location.hash = ''; location.reload();
@@ -773,20 +970,38 @@ $('oscurecer').onclick = () => { $('negro').hidden = false; };
 $('negro').onclick = () => { $('negro').hidden = true; };
 $('sonido').onclick = () => { const v = $('video'); v.muted = !v.muted; v.play(); $('sonido').classList.toggle('activo', !v.muted); };
 $('copiar').onclick = async () => {
-  const enlace = location.href.split('#')[0] + '#ver=' + localStorage.codigo;
+  const t = leer('turn');   // el enlace lleva también el servidor intermedio, para no escribirlo dos veces
+  const enlace = location.href.split('#')[0] + '#ver=' + localStorage.codigo + (t.url ? '&t=' + encodeURIComponent(btoa(encodeURIComponent(JSON.stringify(t)))) : '');
   try { await navigator.clipboard.writeText(enlace); estado('Enlace copiado'); } catch { prompt('Copia este enlace:', enlace); }
 };
 $('nuevoCodigo').onclick = () => {
   if (!confirm('Los enlaces anteriores dejarán de funcionar. ¿Cambiar el código?')) return;
-  localStorage.codigo = codigoNuevo();
+  usarCodigo(codigoNuevo());
+};
+function usarCodigo(c) {
+  localStorage.codigo = c;
   [...visores.keys()].forEach(id => quitarVisor(id));
   peer.destroy(); publicar();
+}
+$('guardarCodigo').onclick = () => {
+  const c = $('miCodigo').value.trim().toLowerCase();
+  if (!/^[a-z0-9](?:[a-z0-9-]{6,38})[a-z0-9]$/.test(c) || !/[a-z]/.test(c) || !/[0-9]/.test(c))
+    return alert('Usa de 8 a 40 caracteres: letras sin acentos y números (puedes poner guiones en medio).');
+  if (!confirm('Los enlaces anteriores dejarán de funcionar. ¿Usar "' + c + '"?')) return;
+  usarCodigo(c); $('miCodigo').value = '';
 };
 $('dia').onchange = cargarDia; $('actualizar').onclick = cargarDia; $('filtro').onchange = pintarDia;
 $('bajarRepro').onclick = () => actualRepro && descargarBlob(actualRepro.blob, actualRepro.nombre);
 
 navigator.serviceWorker?.register('sw.js').catch(() => {});
 // Al abrir, vuelve solo a lo que estaba haciendo este equipo
-if (location.hash.startsWith('#ver=')) modoVisor(location.hash.slice(5));
+if (location.hash.startsWith('#ver=')) {
+  const datos = new URLSearchParams(location.hash.slice(1));
+  if (datos.get('t') && !mini) try {
+    const t = JSON.parse(decodeURIComponent(atob(datos.get('t'))));
+    localStorage.turn = JSON.stringify({ url: String(t.url), user: String(t.user), pass: String(t.pass) });
+  } catch {}
+  modoVisor(datos.get('ver'));
+}
 else if (localStorage.modo === 'visor') modoVisor();
 else if (localStorage.modo === 'camara') modoCamara();
