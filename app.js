@@ -30,9 +30,10 @@ const trazos = {
 const icono = n => `<svg viewBox="0 0 24 24"><path d="${trazos[n]}"/></svg>`;
 // id, icono, texto, quién lo ve
 const BOTONES = [
+  ['oscurecer', 'negro', 'Apagar pantalla', 'camara'],
   ['sonido', 'sonido', 'Escuchar', 'visor'], ['hablar', 'micro', 'Hablar', 'visor'], ['grabar', 'grabar', 'Grabar'], ['foto', 'foto', 'Foto'],
   ['armar', 'alarma', 'Alarma'], ['sirenaOn', 'sonido', 'Sonido alarma'], ['probar', 'sirena', 'Sirena'], ['girar', 'girar', 'Girar cámara'],
-  ['linterna', 'luz', 'Linterna'], ['nocturno', 'luna', 'Aclarar'], ['oscurecer', 'negro', 'Oscurecer', 'camara']
+  ['linterna', 'luz', 'Linterna'], ['nocturno', 'luna', 'Aclarar'], 
 ];
 $('dock').innerHTML = BOTONES.map(([id, i, t, solo]) => `<button id="${id}" ${solo ? `data-solo="${solo}"` : ''}><i>${icono(i)}</i>${t}</button>`).join('');
 $('salir').innerHTML = icono('atras'); $('bAjustes').innerHTML = icono('ajustes'); $('completa').innerHTML = icono('completa'); $('rotar').innerHTML = icono('rotar');
@@ -257,7 +258,7 @@ function crearPeer(id) {
 }
 
 /* ---------- Modo cámara ---------- */
-let flujo, peer, modelo, rapido, frente = false, lenteId = '', lentes = [], luz = false, silencioHasta = 0, bateria = '';
+let flujo, peer, frente = false, lenteId = '', lentes = [], luz = false, silencioHasta = 0, bateria = '';
 let evento = null, continuo = null, ultimoEvento = null, hoy = 0;
 const visores = new Map();
 
@@ -277,7 +278,7 @@ async function abrirCamara() {
       const t = flujo.getTracks().find(x => x.kind === s.track?.kind);
       if (t) await s.replaceTrack(t);
     }
-    limitar(v.llamada);
+    limitar(v.llamada, v.factor);
   }
   lentes = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput')
     .map((d, i) => ({ id: d.deviceId, nombre: d.label || 'Cámara ' + (i + 1) }));
@@ -320,7 +321,7 @@ async function adaptar() {
     });
     let f = v.factor || 1;
     if (aj.fluida && (perdida > 0.05 || demora > 0.8)) f = Math.max(0.2, f * 0.7);
-    else if (perdida < 0.02) f = Math.min(1, f * 1.15);
+    else if (perdida < 0.02) f = Math.min(v.tope, f * 1.2);
     if (f !== v.factor) { v.factor = f; limitar(v.llamada, f); }
   }
 }
@@ -531,7 +532,7 @@ function escuchar() {
 const enZona = (x, y) => !aj.zona || (x >= aj.zona[0] && x <= aj.zona[2] && y >= aj.zona[1] && y <= aj.zona[3]);
 const chico = document.createElement('canvas'); chico.width = 96; chico.height = 72;
 const chicoCtx = chico.getContext('2d', { willReadFrequently: true });
-let ultimoLento = 0, anterior = null, movidas = 0, desdePersona = 0, fallos = 2, vistaPersona = 0, porLento = false;
+let anterior = null, movidas = 0, desdePersona = 0, fallos = 2, vistaPersona = 0;
 function mirarCambios(v) {
   chicoCtx.drawImage(v, 0, 0, 96, 72);
   const d = chicoCtx.getImageData(0, 0, 96, 72).data, gris = new Uint8Array(96 * 72);
@@ -551,40 +552,39 @@ function mirarCambios(v) {
   const parte = cambios / (total || 1);
   return { luz: luzTotal / gris.length, hay: parte > 0.002 * (12 - aj.sensibilidad) && parte < 0.7, caja: [x1 / 96, y1 / 72, (x2 + 1) / 96, (y2 + 1) / 72] };
 }
-// Detector especializado en personas: rápido y capaz de reconocer cuerpos parciales
-async function buscarCuerpos(v, brillo) {
-  const salida = tf.tidy(() => {
-    const img = tf.browser.fromPixels(v).toFloat().mul(brillo).clipByValue(0, 255);
-    const [h, w] = img.shape;
-    const lado = n => Math.max(32, Math.round(n * 320 / Math.max(h, w) / 32) * 32);
-    return rapido.execute(tf.image.resizeBilinear(img, [lado(h), lado(w)]).expandDims(0).toInt());
-  });
-  const filas = (await salida.array())[0];
-  salida.dispose();
-  const min = Math.max(0.1, 0.4 - aj.sensibilidad * 0.033);
-  // cada fila: 17 puntos del cuerpo (y, x, confianza) y después la caja y su confianza
-  return filas.filter(f => f[55] >= min && f.slice(0, 51).filter((n, i) => i % 3 === 2 && n > 0.25).length >= 5)
-    .map(f => ({ caja: [f[52], f[51], f[54], f[53]] }))
-    .filter(p => enZona((p.caja[0] + p.caja[2]) / 2, (p.caja[1] + p.caja[3]) / 2));
+
+/* El detector trabaja aparte para no frenar el video. Si el equipo no puede, se usa en la página. */
+let obrero = null, respuesta = null, detectorListo = false;
+const cargarScript = src => new Promise((ok, mal) => {
+  const e = document.createElement('script'); e.src = src; e.onload = ok; e.onerror = mal; document.head.append(e);
+});
+async function detectorEnPagina() {
+  obrero?.terminate(); obrero = null; detectorListo = false;
+  try {
+    await cargarScript('vendor/tf.min.js'); await cargarScript('detector.js');
+    await cargarDetector(); detectorListo = true;
+  } catch { estado('No se pudo cargar el detector. Recarga la página.'); }
 }
-async function buscar(v, [a, b, c, d], brillo) {
-  const salida = tf.tidy(() => {
-    const img = tf.browser.fromPixels(v).toFloat();
-    const [h, w] = img.shape, x = Math.floor(a * w), y = Math.floor(b * h);
-    const parte = img.slice([y, x, 0], [Math.max(8, Math.floor(d * h) - y), Math.max(8, Math.floor(c * w) - x), 3]);
-    return modelo.execute(tf.image.resizeBilinear(parte.mul(brillo).clipByValue(0, 255), [512, 512]).expandDims(0), 'tower_0/detections');
-  });
-  const filas = (await salida.array())[0];
-  salida.dispose();
-  const min = 0.6 - aj.sensibilidad * 0.035;
-  return filas.filter(f => f[5] === 0 && f[4] >= min)
-    .map(f => ({ caja: [a + f[0] / 512 * (c - a), b + f[1] / 512 * (d - b), a + f[2] / 512 * (c - a), b + f[3] / 512 * (d - b)] }))
-    .filter(p => enZona((p.caja[0] + p.caja[2]) / 2, (p.caja[1] + p.caja[3]) / 2));
+function iniciarDetector() {
+  if (!window.OffscreenCanvas || !window.createImageBitmap) return detectorEnPagina();
+  const fallar = () => { respuesta?.([]); respuesta = null; detectorEnPagina(); };
+  obrero = new Worker('trabajador.js');
+  obrero.onerror = fallar;
+  obrero.onmessage = ({ data }) => {
+    if (data.fallo) return fallar();
+    if (data.listo) detectorListo = true;
+    else { respuesta?.(data.personas); respuesta = null; }
+  };
 }
-function ampliar([a, b, c, d]) {
-  const lado = Math.min(1, Math.max(0.45, (c - a) * 1.6, (d - b) * 1.3));
-  const x = Math.min(1 - lado, Math.max(0, (a + c - lado) / 2)), y = Math.min(1 - lado, Math.max(0, (b + d - lado) / 2));
-  return [x, y, x + lado, y + lado];
+async function detectarEn(v, datos) {
+  if (!detectorListo) return [];
+  if (!obrero) return detectarPersonas(v, datos);
+  const imagen = await createImageBitmap(v);
+  return new Promise(ok => {
+    const limite = setTimeout(() => { if (respuesta) { respuesta = null; detectorEnPagina(); ok([]); } }, 60000);
+    respuesta = x => { clearTimeout(limite); ok(x); };
+    obrero.postMessage({ imagen, datos }, [imagen]);
+  });
 }
 function dibujar(personas) {
   const v = $('video'), c = $('capa');
@@ -602,16 +602,7 @@ async function vigilar() {
     if (aj.detectar && v.videoWidth && !document.hidden && !marcando) {
       const cambio = mirarCambios(v);
       const brillo = cambio.luz < 70 ? Math.min(2.5, 90 / (cambio.luz + 5)) : 1;
-      let personas = [];
-      const luzExtra = Math.max(1, brillo);
-      if (rapido) personas = await buscarCuerpos(v, luzExtra);
-      // segunda opinión: cuando hay movimiento, o cada 4 lecturas por si alguien está quieto y lejos
-      if (modelo && !personas.length && (cambio.hay || !rapido || porLento || Date.now() - ultimoLento > 5000)) {
-        ultimoLento = Date.now();
-        personas = await buscar(v, [0, 0, 1, 1], luzExtra);
-        if (!personas.length && cambio.hay) personas = await buscar(v, ampliar(cambio.caja), luzExtra);
-        porLento = personas.length > 0;   // solo la ve el segundo detector: seguir usándolo
-      } else porLento = false;
+      const personas = await detectarEn(v, { sensibilidad: aj.sensibilidad, zona: aj.zona, brillo: Math.max(1, brillo), hayCambio: cambio.hay, caja: cambio.caja });
       dibujar(personas);
       activo = cambio.hay || personas.length > 0 || sonando;
       movidas = cambio.hay ? movidas + 1 : 0;
@@ -629,8 +620,8 @@ async function vigilar() {
     if (sonando && alarmaAuto && fallos >= 3 && Date.now() - vistaPersona > SIN_NADIE) pararAlarma();
     if (evento && evento.clase !== 'manual' && Date.now() - evento.visto > COLA) pararEvento();
   } catch (e) { console.error(e); estado('Error en el detector: ' + e.message); }
-  // descansa al menos lo que tardó, para que el celular siga enviando video sin trabarse
-  setTimeout(vigilar, Math.max(activo ? 200 : 700, performance.now() - inicio));
+  // descansa entre lecturas; más si el detector comparte el hilo con el video
+  setTimeout(vigilar, Math.max(activo ? 150 : 700, (performance.now() - inicio) * (obrero ? 0.3 : 1)));
 }
 
 async function ejecutar(m) {
@@ -668,11 +659,14 @@ function atender(c) {
     return;
   }
   v.control = c;
+  // empieza ligero para conectar rápido y sube solo; las vistas pequeñas se quedan ligeras
+  v.tope = c.metadata?.mini ? 0.35 : 1;
+  v.factor = c.metadata?.mini ? 0.35 : 0.6;
   c.on('open', () => {
     v.llamada = peer.call(c.peer, flujo);
     v.llamada.peerConnection.addEventListener('connectionstatechange', () => {
       const s = v.llamada?.peerConnection?.connectionState;
-      if (s === 'connected') limitar(v.llamada);
+      if (s === 'connected') limitar(v.llamada, v.factor);
       if (s === 'failed') quitarVisor(c.peer);
     });
     estado(`Vigilando · ${visores.size} visor(es)`);
@@ -735,10 +729,7 @@ async function modoCamara() {
   setInterval(adaptar, 3000);
   prepararTelegram();
   vigilar();
-  try { rapido = await tf.loadGraphModel('modelo/movenet-multipose.json'); }
-  catch { estado('Falta el detector nuevo en la carpeta modelo'); }
-  try { modelo = await tf.loadGraphModel('modelo/centernet.json'); }
-  catch { estado('No se pudo cargar el detector. Recarga la página.'); }
+  iniciarDetector();
 }
 
 /* ---------- Modo visor ---------- */
@@ -751,7 +742,7 @@ function conectar() {
   const p = visorPeer = crearPeer();
   p.on('open', () => {
     if (visorPeer !== p) return;
-    const c = control = p.connect('vig-' + codigo, { reliable: true, label: 'control' });
+    const c = control = p.connect('vig-' + codigo, { reliable: true, label: 'control', metadata: { mini } });
     c.on('data', m => {
       ultimoLatido = Date.now();
       if (m.t !== 'estado' || visorPeer !== p) return;
@@ -762,6 +753,7 @@ function conectar() {
       estado('Conectado');
     });
     c.on('close', () => { if (visorPeer !== p) return; alerta(false); $('monitor').classList.remove('en-linea'); ultimoLatido = 0; });
+    if (mini) return;   // la vista pequeña no necesita las grabaciones
     const k = datosCanal = p.connect('vig-' + codigo, { reliable: true, label: 'datos' });
     k.on('open', () => { if (!document.querySelector('[data-panel=historial]').hidden) cargarDia(); });
     k.on('data', m => { pendientes.get(m.r)?.(m.valor); pendientes.delete(m.r); });
@@ -779,7 +771,7 @@ function conectar() {
     if (visorPeer !== p) return;
     $('monitor').classList.remove('en-linea');
     estado(e.type === 'peer-unavailable' ? 'La cámara no está conectada. Reintentando…' : 'Sin conexión (' + e.type + '). Reintentando…');
-    ultimoLatido = Date.now() - 12000;   // reintenta pronto
+    ultimoLatido = Date.now() - 22000;   // reintenta pronto
   });
 }
 function modoVisor(inicial) {
@@ -804,7 +796,7 @@ function modoVisor(inicial) {
   }, 3000);
   setInterval(() => {
     if (control?.open) control.send({ t: 'latido' });
-    if (codigo && !enRejilla && Date.now() - ultimoLatido > 15000) conectar();
+    if (codigo && !enRejilla && Date.now() - ultimoLatido > 25000) conectar();
   }, 3000);
   const volver = () => { if (codigo && !enRejilla && !document.hidden && Date.now() - ultimoLatido > 6000) conectar(); };
   document.addEventListener('visibilitychange', volver);
@@ -846,10 +838,11 @@ function verCamara(cod) {
   document.querySelector('[data-vista=vivo]').click();
 }
 function pintarRejilla() {
-  $('rejilla').replaceChildren(...camaras().map(c => {
+  $('rejilla').replaceChildren(...camaras().map((c, i) => {
     const celda = document.createElement('div'); celda.className = 'celda';
     const marco = document.createElement('iframe');
-    marco.allow = 'autoplay'; marco.src = location.pathname + '?mini=1#ver=' + encodeURIComponent(c.codigo);
+    marco.allow = 'autoplay';
+    setTimeout(() => { if (celda.isConnected) marco.src = location.pathname + '?mini=1#ver=' + encodeURIComponent(c.codigo); }, i * 1500);
     const pie = document.createElement('div'); pie.className = 'fila';
     const nombre = document.createElement('b'); nombre.textContent = c.nombre || c.codigo;
     const boton = (t, f) => { const b = document.createElement('button'); b.textContent = t; b.onclick = f; return b; };
@@ -966,8 +959,15 @@ $('foto').onclick = () => {
 };
 $('hablar').onpointerdown = e => { e.preventDefault(); $('hablar').setPointerCapture(e.pointerId); empezarAHablar(); };
 $('hablar').onpointerup = $('hablar').onpointercancel = dejarDeHablar;
-$('oscurecer').onclick = () => { $('negro').hidden = false; };
-$('negro').onclick = () => { $('negro').hidden = true; };
+$('oscurecer').onclick = () => {
+  $('negro').hidden = false; document.body.classList.add('apagada');
+  document.documentElement.requestFullscreen?.().catch(() => {});
+  despierto();
+};
+$('negro').ondblclick = () => {   // dos toques, para no encenderla sin querer
+  $('negro').hidden = true; document.body.classList.remove('apagada');
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+};
 $('sonido').onclick = () => { const v = $('video'); v.muted = !v.muted; v.play(); $('sonido').classList.toggle('activo', !v.muted); };
 $('copiar').onclick = async () => {
   const t = leer('turn');   // el enlace lleva también el servidor intermedio, para no escribirlo dos veces

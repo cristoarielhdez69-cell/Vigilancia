@@ -55,7 +55,8 @@ dialog label.fila{display:flex}
 code{color:var(--naranja);user-select:all;word-break:break-all}
 #alerta{position:fixed;left:12px;right:12px;top:66px;z-index:5;display:flex;justify-content:space-between;align-items:center;gap:10px;padding:16px;border-radius:14px;background:#c62828}
 #activarAudio{position:fixed;left:12px;right:12px;bottom:90px;z-index:4;background:var(--naranja);color:#141414}
-#negro{position:fixed;inset:0;z-index:3;background:#000;color:#333;display:grid;place-items:center}
+#negro{position:fixed;inset:0;z-index:6;background:#000;color:#222;display:grid;place-items:center;font-size:.8rem;touch-action:manipulation;user-select:none}
+.apagada #panel,.apagada header{opacity:0}
 main:has(.en-linea) #conectar{display:none}
 #miCodigo,#nuevaCam{flex:1;min-width:0}
 details{margin-bottom:12px}summary{cursor:pointer;padding:8px 0;color:var(--naranja)}
