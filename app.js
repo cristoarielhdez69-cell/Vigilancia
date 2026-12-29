@@ -62,6 +62,20 @@ async function recortar(nombre, maximo, edad) {
   }
 }
 
+// Si no queda espacio, borra lo más antiguo y vuelve a intentarlo
+async function guardarEn(nombre, registro) {
+  for (let intento = 0; ; intento++) {
+    try { return await tienda(nombre, 'readwrite', s => s.put(registro)); }
+    catch (e) {
+      if (intento >= 5) throw e;
+      let almacen = 'continuo', viejas = await tienda(almacen, 'readonly', s => s.getAllKeys(null, 10));
+      if (!viejas.length) { almacen = 'clips'; viejas = await tienda(almacen, 'readonly', s => s.getAllKeys(null, 3)); }
+      if (!viejas.length) throw e;
+      for (const id of viejas) await borrar(almacen, id);
+    }
+  }
+}
+
 /* ---------- Consultas sobre las grabaciones (se hacen siempre en la cámara) ---------- */
 async function responder(q, a) {
   const desde = a.desde, hasta = desde + DIA, delDia = x => x.id >= desde && x.id < hasta;
@@ -226,8 +240,8 @@ async function cambiar(cambios) {
   const antes = aj.calidad;
   aj = { ...aj, ...cambios };
   localStorage.ajustes = JSON.stringify(aj);
-  if (!aj.alarma) pararAlarma(); else tocar(sonando && aj.sirena);
-  if (!aj.continuo) continuo?.stop();
+  if (cambios.alarma === false) pararAlarma(); else tocar(sonando && aj.sirena);
+  if (!aj.continuo && continuo?.state === 'recording') continuo.stop();
   mostrarAjustes(); dibujar([]);
   if (aj.calidad !== antes) await aplicarCalidad();
   informar();
@@ -259,7 +273,10 @@ function crearPeer(id) {
 
 /* ---------- Modo cámara ---------- */
 let flujo, peer, frente = false, lenteId = '', lentes = [], luz = false, silencioHasta = 0, bateria = '';
-let evento = null, continuo = null, ultimoEvento = null, hoy = 0;
+let evento = null, continuo = null, ultimoEvento = null, hoy = 0, diaHoy = new Date().toDateString();
+function revisarDia() {
+  if (diaHoy !== new Date().toDateString()) { diaHoy = new Date().toDateString(); hoy = 0; }
+}
 const visores = new Map();
 
 async function abrirCamara() {
@@ -346,7 +363,8 @@ async function linterna() {
 }
 const enviar = msg => visores.forEach(v => v.control?.open && v.control.send(msg));
 function resumenVivo() {
-  return { aj, bateria, sonando, hoy, ultimo: ultimoEvento, grabando: !!(evento || continuo), manual: evento?.clase === 'manual',
+  revisarDia();
+  return { aj, bateria, sonando, detector: detectorFallo ? 'fallo' : detectorListo ? 'listo' : 'cargando', hoy, ultimo: ultimoEvento, grabando: !!(evento || continuo), manual: evento?.clase === 'manual',
     lentes, lente: flujo?.getVideoTracks()[0]?.getSettings().deviceId };
 }
 function pintarVivo(d) {
@@ -354,7 +372,9 @@ function pintarVivo(d) {
   $('rec').hidden = !d.grabando;
   $('grabar').classList.toggle('activo', d.manual);
   $('hoy').textContent = `Eventos hoy: ${d.hoy}`;
-  $('ultimo').textContent = d.ultimo ? `${CLASES[d.ultimo.clase][0]} · ${hora(d.ultimo.t)}` : 'Sin eventos todavía';
+  $('ultimo').textContent = aj.detectar && d.detector === 'fallo' ? '⚠️ El detector no funciona: recarga la página de la cámara'
+    : aj.detectar && d.detector === 'cargando' ? '⏳ Preparando el detector…'
+    : d.ultimo ? `${CLASES[d.ultimo.clase][0]} · ${hora(d.ultimo.t)}` : 'Sin eventos todavía';
 }
 function informar() {
   if (modo !== 'camara') return;
@@ -385,7 +405,7 @@ function empezarEvento(clase) {
   const actual = { id: Date.now(), clase, mini: miniatura(), visto: Date.now() };
   actual.g = grabador(CALIDADES[aj.calidad].bits, async blob => {
     if (evento === actual) evento = null;
-    await tienda('clips', 'readwrite', s => s.put({ id: actual.id, clase: actual.clase, mini: actual.mini, blob }));
+    await guardarEn('clips', { id: actual.id, clase: actual.clase, mini: actual.mini, blob });
     await recortar('clips', MAX_EVENTOS, 30 * DIA);
     if (actual.clase === 'persona' && tg().video) await encolar('video', blob, actual.id);
     informar();
@@ -397,7 +417,7 @@ function grabarContinuo() {
   if (!aj.continuo || continuo || !flujo) return;
   const id = Date.now();
   const g = grabador(Math.min(250000, CALIDADES[aj.calidad].bits), async blob => {
-    await tienda('continuo', 'readwrite', s => s.put({ id, fin: id + Math.min(MINUTO, Date.now() - id), blob }));
+    await guardarEn('continuo', { id, fin: id + Math.min(MINUTO, Date.now() - id), blob });
     await recortar('continuo', MAX_CONTINUO, DIA);
   });
   continuo = g;
@@ -422,7 +442,7 @@ function marcar(clase) {
   if (!m || t - m.fin > COLA) {
     if (clase === 'persona') copiarFoto();
     m = marcas[clase] = { id: t + Object.keys(CLASES).indexOf(clase) / 10, clase, fin: t + 1000 };
-    hoy++; ultimoEvento = { clase, t };
+    revisarDia(); hoy++; ultimoEvento = { clase, t };
   }
   m.fin = t + 1000;
   tienda('marcas', 'readwrite', s => s.put(m)).catch(() => {});
@@ -554,7 +574,7 @@ function mirarCambios(v) {
 }
 
 /* El detector trabaja aparte para no frenar el video. Si el equipo no puede, se usa en la página. */
-let obrero = null, respuesta = null, detectorListo = false;
+let obrero = null, respuesta = null, detectorListo = false, detectorFallo = false;
 const cargarScript = src => new Promise((ok, mal) => {
   const e = document.createElement('script'); e.src = src; e.onload = ok; e.onerror = mal; document.head.append(e);
 });
@@ -563,7 +583,7 @@ async function detectorEnPagina() {
   try {
     await cargarScript('vendor/tf.min.js'); await cargarScript('detector.js');
     await cargarDetector(); detectorListo = true;
-  } catch { estado('No se pudo cargar el detector. Recarga la página.'); }
+  } catch { detectorFallo = true; estado('No se pudo cargar el detector. Recarga la página.'); }
 }
 function iniciarDetector() {
   if (!window.OffscreenCanvas || !window.createImageBitmap) return detectorEnPagina();
@@ -847,7 +867,7 @@ function pintarRejilla() {
     const nombre = document.createElement('b'); nombre.textContent = c.nombre || c.codigo;
     const boton = (t, f) => { const b = document.createElement('button'); b.textContent = t; b.onclick = f; return b; };
     pie.append(nombre, boton('Abrir', () => verCamara(c.codigo)),
-      boton('Quitar', () => { if (confirm('¿Quitar esta cámara de la lista?')) { guardarCamaras(camaras().filter(x => x.codigo !== c.codigo)); pintarRejilla(); } }));
+      boton('Quitar', () => { if (confirm('¿Quitar esta cámara de la lista?')) { guardarCamaras(camaras().filter(x => x.codigo !== c.codigo)); if (c.codigo === codigo) { codigo = $('entrada').value = ''; delete localStorage.ver; } pintarRejilla(); } }));
     celda.append(marco, pie);
     return celda;
   }));
